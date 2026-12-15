@@ -2,14 +2,14 @@
 <title>Trevia Lab · Signature</title>
 <link rel="stylesheet" href="/theme.css">
 <body class="index">
-<header><div class="wrap"><img src="/trevia.webp" alt="Trevia Lab" width="176" height="32"><b>SignDoc</b><small>Simulation locale · Sans engagement</small></div></header>
+<header><div class="wrap"><img src="/trevia.webp" alt="Trevia Lab" width="176" height="32"><b>SignDoc</b><small>Signature de document</small></div></header>
 <div class="wrap">
 <p class="eyebrow">Espace signature</p>
 <h1>Vérifiez votre document</h1>
 <main hidden><section><iframe title="Document à signer"></iframe><a id="pdf" download="document.pdf">Télécharger le PDF</a></section>
 <form hidden><h2>Votre accord</h2><label>Prénom et nom<input required minlength="3" maxlength="120" autocomplete="name" id="fullname"></label>
 <label class="agreement"><input required type="checkbox"> <span></span></label>
-<button type="button">Obtenir un code de test</button>
+<button type="button">Obtenir un code</button>
 <label>Code à 6 chiffres<input maxlength="6" id="otp" required inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
 <button id="submit">Signer</button></form></main>
 <output role="status"></output><a hidden id="receipt" download="accord-test.json">Télécharger le relevé de test</a>

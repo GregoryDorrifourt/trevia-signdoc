@@ -1,0 +1,7 @@
+.env*
+*.local.php
+signdoc-private.php
+.DS_Store
+node_modules/
+
+/atelier-prive.txt

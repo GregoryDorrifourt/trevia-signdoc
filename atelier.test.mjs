@@ -10,7 +10,7 @@ function setup(){
   const origin='http://127.0.0.1:3082'
   const post=async(path,key=admin,body,source=origin)=>{
     const request=new Request(origin+'/'+path,{
-      method:'POST',headers:{origin:source,authorization:'Bearer '+key},body})
+      method:'POST',headers:{origin:source,'X-SignDoc':key},body})
     const req=[Buffer.from(await request.arrayBuffer())]
     Object.assign(req,{method:'POST',url:'/'+path,headers:{host:new URL(origin).host,...Object.fromEntries(request.headers)}})
     let status,result

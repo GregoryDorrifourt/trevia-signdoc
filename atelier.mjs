@@ -24,7 +24,7 @@ export function atelier(origin,admin,deliver){
     if(req.method==='GET'&&pages.has(path))
       return send(pages.get(path),200,path.endsWith('.js')?'text/javascript':'text/html; charset=utf-8')
     if(req.method!=='POST'||req.headers.origin!==origin)return send('',403)
-    const key=hash(req.headers.authorization||'')
+    const key=hash(req.headers['x-signdoc'] ? 'Bearer '+req.headers['x-signdoc'] : req.headers.authorization||'')
     const record=records.get(key)
     const staff=path.startsWith('/admin/')
     if(staff?key!==hash('Bearer '+admin):!record)return send('Accès refusé.',403)

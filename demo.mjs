@@ -19,7 +19,7 @@ http.createServer(async(req,res)=>{
     if(serveTheme(req,res))return
     if(req.method==='GET'&&req.url==='/') return send('text/html; charset=utf-8',page)
     if(req.method==='GET'&&req.url==='/client.js') return send('text/javascript',script)
-    if(req.method!=='POST'||req.headers.origin!==origin||hash(req.headers.authorization||'')!==hash('Bearer '+secret)) return send('text/plain','',403)
+    if(req.method!=='POST'||req.headers.origin!==origin||hash(req.headers['x-signdoc'] ? 'Bearer '+req.headers['x-signdoc'] : req.headers.authorization||'')!==hash('Bearer '+secret)) return send('text/plain','',403)
     let body=''
     req.setEncoding('utf8')
     for await(const part of req){body+=part;if(body.length>4096)throw Error('Requête trop longue')}

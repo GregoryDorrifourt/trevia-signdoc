@@ -1,0 +1,23 @@
+CREATE TABLE IF NOT EXISTS invitations (
+  id CHAR(64) CHARACTER SET ascii PRIMARY KEY,
+  active_key CHAR(64) CHARACTER SET ascii UNIQUE,
+  kind VARCHAR(5) NOT NULL,
+  ref VARCHAR(80) NOT NULL,
+  email VARCHAR(254) NOT NULL,
+  phone VARCHAR(16) NOT NULL,
+  message TEXT NOT NULL,
+  consent TEXT NOT NULL,
+  sha256 CHAR(64) NOT NULL,
+  pdf LONGBLOB NOT NULL,
+  created BIGINT NOT NULL,
+  expires BIGINT NOT NULL,
+  revoked BIGINT NULL,
+  mailed BIGINT NULL,
+  requested BIGINT NULL,
+  sends INT NOT NULL DEFAULT 0,
+  attempts INT NOT NULL DEFAULT 0,
+  receipt TEXT NULL,
+  simulation TINYINT NOT NULL,
+  INDEX recent (created),
+  INDEX by_phone (phone,requested)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
