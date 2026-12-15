@@ -1,0 +1,25 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SignDoc · Atelier Trevia Lab</title>
+<link rel="stylesheet" href="/theme.css">
+<body class="atelier">
+<header><div class="wrap"><img src="/trevia.webp" alt="Trevia Lab" width="176" height="32"><b>SignDoc</b><small>Simulation locale</small></div></header>
+<div class="wrap">
+<p class="eyebrow">Espace atelier</p>
+<h1>Demandes de signature</h1>
+<p>PDF fictifs de confiance uniquement. Aucun mail ni SMS envoyé. Les données sont effacées à l’arrêt du serveur.</p>
+<output role="status"></output>
+<main><div><h2>Nouvelle demande</h2>
+<form>
+<div class="row"><label>Document<select name="type"><option value="DEVIS">Devis</option><option>BAT</option></select></label>
+<label>Référence<input name="ref" required maxlength="80" placeholder="DEV-042"></label></div>
+<label>PDF · 10 Mio maximum<input name="pdf" type="file" accept=".pdf" required></label>
+<label>Adresse e-mail<input name="email" type="email" required maxlength="254"></label>
+<label>Mobile pour le code de test<input name="phone" type="tel" required placeholder="+33 6 …"></label>
+<label>Message<textarea name="message" rows="5" required maxlength="3000">Bonjour,
+
+Nous vous invitons à vérifier le document ci-dessous et à le signer si tout vous convient.</textarea></label>
+<small>Le lien et la signature Trevia Lab seront ajoutés à l’aperçu.</small>
+<button type="submit">Créer une invitation de test</button></form></div>
+<section><div><h2>Suivi des demandes</h2><button id="refresh">Actualiser</button></div><aside></aside></section></main>
+</div>
+<script src="/atelier.js"></script></body></html>
