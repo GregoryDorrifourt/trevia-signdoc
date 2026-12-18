@@ -25,7 +25,13 @@ with tempfile.TemporaryDirectory() as tmp:
             errors = []
             for page in [admin, client]: page.on('pageerror', lambda e: errors.append(str(e)))
             admin.goto(origin+'/atelier'); admin.locator('#secret').fill(token); admin.get_by_role('button', name='Se connecter').click()
-            admin.locator('[name=ref]').fill('BAT-TEST'); admin.locator('[name=type]').select_option('BAT'); admin.locator('[name=email]').fill('test@example.test'); admin.locator('[name=phone]').fill('0612345678'); admin.locator('[name=pdf]').set_input_files(str(pdf)); admin.get_by_role('button', name='Créer l’invitation').click()
+            terms = admin.locator('[name=terms]')
+            terms.wait_for()
+            assert terms.is_enabled() and terms.get_attribute('required') is not None
+            admin.locator('[name=ref]').fill('BAT-TEST'); admin.locator('[name=type]').select_option('BAT')
+            assert terms.is_hidden() and terms.is_disabled()
+            admin.locator('[name=email]').fill('test@example.test'); admin.locator('[name=phone]').fill('0612345678'); admin.locator('[name=pdf]').set_input_files(str(pdf)); admin.get_by_role('button', name='Créer l’invitation').click()
+            admin.get_by_text('Invitation créée.', exact=False).wait_for()
             link = admin.get_by_role('link', name='Ouvrir le lien'); link.wait_for(); client.goto(link.get_attribute('href'))
             client.locator('#send').click(); client.get_by_text('Code disponible dans l’atelier de test.').wait_for()
             admin.locator('#refresh').click(); code = admin.get_by_text(re.compile(r'Code test : \d{6}')); code.wait_for(); client.locator('#code').fill(code.inner_text().split(': ')[1]); client.get_by_role('button',name='Vérifier le code').click()
