@@ -1,43 +1,99 @@
-# Trevia SignDoc
+# Trevia Lab — SignDoc V2.1
 
-## Recette OVH avec PHP et MySQL
+Application autonome de demande d'accord pour les devis et les BAT. Backend Rust (Axum), SQLite, interface HTML/CSS/JavaScript sans compilation front ni PHP. Un seul conteneur. **Mode simulation par défaut.**
 
-Cette version est à tester avec des documents fictifs. Aucun envoi réel par défaut. Le serveur Node reste disponible pour la démo locale et utilise un stockage distinct.
+## Nouveautés V2.1
 
-1. Prévoir un sous-domaine HTTPS dédié avec un dossier racine propre (par exemple /signdoc), un parent privé en dehors de tous les sites, et une base MySQL dédiée. Vérifier Apache 2.4 avec rewrite et headers, PHP 8.2 ou supérieur, PDO MySQL, mbstring et cURL avec HTTPS et SMTPS. Pour les PDF de 10 Mio, prévoir upload_max_filesize ≥ 10M, post_max_size ≥ 12M, max_allowed_packet ≥ 16 Mio et assez de mémoire PHP.
-2. Importer backend/schema.sql dans la base vide via phpMyAdmin. Les PDF sont des BLOB en base. Surveiller la capacité et limiter les droits courants à SELECT, INSERT et UPDATE sur cette base.
-3. Depuis le dépôt local, lancer `node backend/setup.mjs` une seule fois. Conserver le lien atelier complet avec son fragment secret dans un gestionnaire de mots de passe. Conserver aussi la clé HMAC. Sa perte invalide les liens et empêche de vérifier les anciens relevés.
-4. Copier backend/config.example.php par FTP sécurisé sous le nom signdoc-private.php dans le parent privé du dossier racine, en dehors du dépôt. Remplir origin (URL HTTPS sans slash final), dsn, user, password, admin_hash et key. Conserver live à false. Le lien atelier utilise le secret brut, le fichier privé contient son empreinte. Ne jamais partager ce lien. Pour le révoquer, remplacer uniquement admin_hash par une nouvelle empreinte.
-5. Déployer le dépôt avec .htaccess. Activer la redirection HTTPS sur le domaine avant usage. Vérifier que /backend/schema.sql, /.git/config et /README.md sont interdits et que les réponses incluent les en-têtes de protection. Vérifier le chargement du logo et des deux interfaces. L’accès direct à /atelier.html sans fragment ne donne aucune donnée.
-6. Sur Mac, copier le lien atelier complet depuis le gestionnaire de mots de passe et lancer `pbpaste | node backend/check.mjs` (Node 22+). Le script refuse les redirections et le mode réel. Il laisse trois demandes fictives dans la base. Effacer le presse-papiers après usage. Vérifier aussi manuellement la lecture d’un vrai PDF fictif dans le navigateur. Après demande du code, actualiser le suivi atelier pour voir les six chiffres.
+- Pour un devis, l’atelier joint les **CGV applicables au format PDF** (2 Mio maximum) en plus du devis. Le client les télécharge, vérifie leur empreinte dans le navigateur et coche l’acceptation. Le serveur refuse l’accord sans cette acceptation et l’empreinte exacte. Le PDF des CGV est stocké avec le devis, sans dépendance à une page web modifiable. Utiliser un PDF exporté des CGV en vigueur, fourni par Trevia Lab ; aucune rédaction automatique de CGV.
+- Le bouton de validation du devis mentionne l'obligation de paiement. Le BAT conserve son parcours distinct, sans CGV supplémentaires.
+- Après accord, en mode réel, une confirmation Brevo part automatiquement vers l’adresse du destinataire avec le PDF annoté et, pour un devis, les CGV. L’accord est enregistré avant l’appel réseau. En simulation, aucun mail n’est envoyé. Le statut de confirmation est affiché dans l’atelier. En cas d’état réservé ou incertain, vérifier Brevo puis envoyer manuellement les documents depuis l’atelier si nécessaire (pas de réémission automatique).
+- Les nouvelles tables SQLite sont créées au démarrage sans modifier les anciennes preuves. Pour un ancien devis non signé qui n’a pas de CGV archivées, créer une nouvelle invitation en remplacement. Les anciens BAT et accords restent consultables.
+- Ne pas inclure de données sensibles inutiles dans les documents envoyés par mail. Le relevé JSON détaillé reste accessible uniquement dans SignDoc.
 
-## Envois et limites
+## Parcours
 
-Le mode réel nécessite le serveur SMTP avec TLS implicite sur 465, son compte, son mot de passe, son expéditeur et les paramètres OVH SMS Europe (service, application, secret, consumer key et expéditeur autorisé). Vérifier la disponibilité des sorties réseau sur l’offre. Tester les deux prestataires avec des coordonnées internes autorisées avant tout usage client. Le passage à live=true sépare les demandes des deux modes. Le bouton Envoyer le mail demande confirmation. Le bouton SMS déclenche une demande de code. Un accusé du prestataire ne garantit pas la livraison. Vérifier côté prestataire en cas de réponse ambiguë avant toute nouvelle tentative.
+- Atelier `/atelier` : clé d'accès, import d'un PDF (10 Mio maximum), type DEVIS/BAT, référence, email, téléphone, message. Création d'un lien de 24 h. En mode réel, envoi explicite depuis l'atelier (jamais lors de la création).
+- Client : lien personnel, OTP SMS valable 5 min, consultation du PDF original, nom déclaré, consentement et accord. Le PDF ne devient disponible qu'après l'OTP. Le client peut récupérer sa copie après nouvelle vérification pendant 7 jours après signature.
+- Atelier : recherche, suivi des 200 dernières invitations, remplacement d'une invitation active, révocation, téléchargement de l'original, du PDF annoté et du relevé JSON. En simulation, le code se lit dans l'atelier après actualisation, et aucun message n'est envoyé.
+- L'original est conservé sans réécriture. La copie comporte une page d'accord, avec référence, nom déclaré, date et empreinte. Les caractères non ASCII ont une translittération limitée sur cette page ; le nom exact est conservé dans le JSON.
+- Relevé JSON : empreintes SHA-256 des deux PDF, consentement exact, événements datés UTC, indication de simulation et sceau HMAC SHA-256. Les documents et la preuve sont écrits ensemble en transaction.
 
-Le lien atelier est un secret partagé sans gestion de comptes. Le lien client permet de consulter le PDF avant le code. Le contrôle PDF porte sur son préfixe et son empreinte. Le relevé HMAC utilise une clé détenue par le serveur. Il ne modifie pas le PDF et ne constitue pas un horodatage tiers. Avant production, prévoir authentification nominative, contrôle avant lecture, limitation globale des envois, journal de preuve, remise des copies, sauvegardes, purge et validation juridique du parcours. Les données persistent sans purge automatique.
+## 1. Tester localement
 
-## Démo Node locale
+Rust 1.100, cargo, Node pour la vérification syntaxique JS uniquement.
 
-Démonstrateur local sans dépendances. Utiliser uniquement des PDF fictifs de confiance, avec Node 22 ou supérieur.
+```bash
+cargo test --locked
+cargo build --locked
+node --check public/client.js
+node --check public/atelier.js
+cargo run --locked -- init-secrets
+```
 
-    node --test
-    node demo.mjs /chemin/exemple.pdf DEVIS
+La dernière commande génère trois valeurs aléatoires : `ADMIN_TOKEN` (à conserver dans le gestionnaire de mots de passe et à saisir sur `/atelier`), `SIGNDOC_ADMIN_HASH` (à configurer sur le serveur) et `SIGNDOC_KEY` (clé de scellement/liaison, à conserver durablement et sauvegarder séparément). Ne jamais committer ni partager ces valeurs. Ne pas régénérer la clé sur chaque déploiement.
 
-Remplacer DEVIS par BAT pour tester l’autre accord. Ouvrir le lien du terminal, vérifier le PDF, saisir un nom fictif, cocher l’accord, demander le code et le recopier depuis le terminal. Télécharger le relevé JSON. Rouvrir le lien initial après actualisation. Un processus traite une invitation en mémoire. L’arrêt efface son état.
+```bash
+cp .env.example .env
+chmod 600 .env
+# éditer .env : SIGNDOC_ORIGIN=http://127.0.0.1:8080,
+# SIGNDOC_MODE=simulation, renseigner SIGNDOC_ADMIN_HASH et SIGNDOC_KEY
+set -a; source .env; set +a
+SIGNDOC_BIND=127.0.0.1:8080 cargo run --locked
+```
 
-### Limites de la démo Node
+Ouvrir http://127.0.0.1:8080/atelier. Utiliser uniquement des coordonnées et PDF fictifs. Le test HTTP `python scripts/smoke-http.py` (httpx et reportlab) vérifie un parcours réel en local et le rejet d’une preuve/documents altérés. Lancer aussi, facultativement, le test navigateur : `python scripts/smoke-browser.py` (Playwright, Chromium et reportlab requis, adapter CHROMIUM_PATH si nécessaire).
 
-- Définir le niveau de signature selon le risque. Le test ne vérifie aucune identité. Le JSON est modifiable et le PDF original reste inchangé.
-- Authentifier l’atelier, vérifier les coordonnées du destinataire et son pouvoir de représentation. Prévoir un canal OTP distinct du lien et contrôler l’accès avant affichage des documents confidentiels.
-- Déployer sous HTTPS. Persister les invitations, limiter les essais et envois par destinataire et origine, invalider les anciennes versions, finaliser en transaction unique. Aucun code ni lien secret dans les journaux.
-- Conserver le PDF exact, le consentement, les événements datés et les justificatifs de vérification dans un dossier de preuve scellé et horodaté. Remettre une copie durable aux parties. Pour une signature qualifiée, intégrer un service qualifié vérifié dans les listes de confiance européennes.
-- Documenter finalités, base légale, information des personnes, durées de conservation, suppression, accès et sous-traitants. Faire valider le parcours juridique et la sécurité avant ouverture.
+Avec Docker Compose (sur une machine équipée) : `docker compose up --build`; même URL, stockage persistant. Le port est lié au loopback. `docker compose down` ne supprime pas le volume, ne pas ajouter `-v`.
 
-### Interface atelier locale
+## 2. Déploiement de recette Coolify
 
-Lancer `node start.mjs` et ouvrir le lien atelier affiché dans le terminal (port 3081). Garder ce lien privé. Le rouvrir en cas de rechargement. Le mode historique demo.mjs reste indépendant.
+Ne pas remplacer le service PHP actuel ni pointer `sign.trevialab.fr` sur cette version avant recette. V1 et ses données restent indépendantes.
 
-Importer un PDF fictif de confiance (10 Mio maximum, contrôle du préfixe uniquement), indiquer la référence, les coordonnées fictives et le message. Vérifier l’aperçu puis ouvrir le lien client sur le même poste. Le code est affiché dans le terminal. Revenir au suivi pour récupérer le relevé ou annuler une invitation en attente.
+1. Dans le dépôt Git existant `trevia-signdoc`, créer une branche dédiée `feat/signdoc-v2`, depuis un état propre. Extraire cette archive dans un dossier **distinct**. Vérifier les fichiers, copier le contenu de V2 (y compris les fichiers cachés) dans la branche, retirer les anciens fichiers PHP/JS versionnés. Conserver la sauvegarde du code et des secrets V1 hors dépôt. Ne jamais copier `signdoc-private.php`, `atelier-prive.txt` ou un fichier de base dans Git. Vérifier `git status` et `git diff --cached --stat` avant le commit. Pousser la branche, pas master.
+2. Dans Coolify, créer une **nouvelle application** via la GitHub App `trevia-lab-deploy` (ajouter ce dépôt à l'installation GitHub App si nécessaire), branche `feat/signdoc-v2`, stratégie Dockerfile, répertoire `/`, Dockerfile `/Dockerfile`, port interne 8080, sans publication directe du port hôte.
+3. Domaine de test proposé : `https://sign-test.trevialab.fr` (A vers le VPS, HTTPS via Traefik, résolveur OVH DNS si utilisé dans votre configuration). Pas d'accès HTTP public non chiffré. Désactiver l'indexation. Ne pas modifier le domaine de production.
+4. Sur le VPS, créer le dossier dédié à la recette : `sudo install -d -m 700 -o 10001 -g 10001 /data/trevia/signdoc-staging`. Dans Persistent Storage, monter ce chemin hôte vers `/data` dans le conteneur. Ne pas réutiliser le dossier de production. Vérifier après déploiement que le montage est effectif et inscriptible par UID 10001.
+5. Variables Coolify (runtime, pas build) : `SIGNDOC_ORIGIN=https://sign-test.trevialab.fr` (sans slash), `SIGNDOC_MODE=simulation`, `SIGNDOC_ADMIN_HASH` et `SIGNDOC_KEY` (valeurs spécifiques à la recette), `SIGNDOC_ADMIN_NAME` (libellé atelier). Les paramètres `SIGNDOC_DB=/data/signdoc.sqlite` et `SIGNDOC_BIND=0.0.0.0:8080` sont définis par le Dockerfile.
+6. Healthcheck HTTP GET `/healthz` sur 8080. Attention : `/` n'est pas une page d'accueil utilisable sans lien personnel.
+7. Déployer, vérifier HTTPS, créer une invitation fictive, tester OTP, erreur de code, document, consentement, réouverture et export ; vérifier que la base persiste après redéploiement. Tester le webhook de push sur la branche de recette avec un commit sans changement : `git commit --allow-empty -m "test: auto deploy"; git push`. Activer Auto Deploy sur l'application si nécessaire.
 
-Limite de 25 demandes par processus, conservées uniquement en mémoire. Pour un même type, une même référence et une même adresse e-mail (sans distinction de casse), l’atelier demande confirmation avant de remplacer une invitation en attente. Le remplacement invalide son lien et son code. Si la référence ou l’adresse change, annuler manuellement l’ancienne invitation. Aucun envoi réel. Le lien atelier donne accès à toutes les demandes. Tests avec `node --test` sans ouverture de port.
+## 3. Sauvegardes et vérification
+
+SQLite stocke les PDF, le statut et les preuves. Le fichier actif utilise WAL ; ne pas copier seulement le fichier `.sqlite` pendant l'exécution. Pour une sauvegarde cohérente, utiliser le binaire `backup` :
+
+```bash
+# Depuis le VPS ; remplacer NOM_CONTENEUR par le nom réel.
+name="NOM_CONTENEUR"
+stamp=$(date -u +%Y%m%dT%H%M%SZ)
+sudo docker exec "$name" /usr/local/bin/trevia-signdoc backup "/data/backup-$stamp.sqlite"
+sudo install -d -m 700 /var/lib/trevia-backup/signdoc
+sudo docker cp "$name:/data/backup-$stamp.sqlite" "/var/lib/trevia-backup/signdoc/backup-$stamp.sqlite"
+sudo chmod 600 "/var/lib/trevia-backup/signdoc/backup-$stamp.sqlite"
+sudo docker exec "$name" rm "/data/backup-$stamp.sqlite"
+```
+
+Intégrer le fichier exporté au dépôt Restic chiffré, avec rétention adaptée et test de restauration isolé. Sauvegarder la configuration et la clé `SIGNDOC_KEY` dans un emplacement sécurisé distinct. La clé doit être la même pour vérifier les preuves et préserver les liens. Ne pas sauvegarder les secrets en clair dans Git. Aucun timer ni dépôt Restic n'a été modifié dans ce ZIP.
+
+Pour restaurer : arrêter l'application cible, restaurer vers un **nouveau dossier**, propriétaire 10001 et droits 700, renommer la copie `signdoc.sqlite`, s'assurer qu'aucun vieux `-wal`/`-shm` n'est présent, réutiliser les secrets correspondant à la sauvegarde, démarrer et vérifier les données. Ne jamais effectuer une restauration de test sur la base de production.
+
+Vérifier localement les trois artefacts d'un accord, avec la clé serveur chargée dans l'environnement :
+
+```bash
+cargo run --locked -- verify-receipt preuve.json original.pdf accord.pdf
+# Pour un nouveau devis V2.1 :
+cargo run --locked -- verify-receipt preuve.json original.pdf accord.pdf CGV.pdf
+```
+
+Cette vérification prouve uniquement la cohérence du sceau interne et des empreintes, pas l'identité indépendante du signataire.
+
+## 4. Envois réels : étape séparée
+
+Une fois la recette effectuée, créer l'application de production avec un volume et des secrets propres. Le mode `live` exige HTTPS et les paramètres `BREVO_API_KEY`, `BREVO_SENDER_EMAIL` (expéditeur vérifié) et `BREVO_SMS_SENDER` (identifiant SMS autorisé, crédits nécessaires). API HTTPS Brevo : `/v3/smtp/email` et `/v3/transactionalSMS/send` ; pas de serveur SMTP ni d'OVH SMS dans cette V2. Tester un vrai email et SMS vers soi avant toute invitation client. Un envoi accepté par l'API ne garantit pas la livraison. Les échecs incertains d’invitation ne sont pas automatiquement rejoués ; vérifier les journaux Brevo avant de recréer une invitation. Pour une confirmation d’accord incertaine, envoyer manuellement les documents après vérification, sans recréer de signature. Les deux modes filtrent les données séparément, mais utiliser des volumes et clés distincts reste recommandé.
+
+Après validation, migrer le domaine `sign.trevialab.fr` vers le service V2, configurer `SIGNDOC_ORIGIN` avec ce domaine et la branche `master`, activer Auto Deploy, faire un test complet HTTPS, puis intégrer la sauvegarde à la routine Trevia. Garder V1 et ses anciens liens/documents accessibles de manière maîtrisée jusqu'à archivage. Le ZIP ne convertit pas la base MySQL V1, ne reprend pas ses invitations, n'envoie aucun email et ne pousse aucun commit.
+
+## 5. Sécurité et limites à connaître
+
+Accès atelier par secret aléatoire 256 bits (seul SHA-256 configuré), sans compte nominatif ni MFA atelier. Liens authentifiés HMAC dans le fragment URL (pas dans les chemins HTTP), sessions en mémoire du navigateur 30 min, OTP à usage unique ; délai 60 s entre demandes, 4 envois par phase, blocage après 5 erreurs et quotas journaliers globaux et par destinataire. Origine stricte pour les API, aucun CORS ouvert, en-têtes no-store/noindex/CSP. Le secret atelier doit rester privé, limiter son accès réseau si possible sans empêcher les clients d'accéder à leurs liens. Le serveur stocke les données sur disque sans chiffrement applicatif ; les accès root et aux sauvegardes doivent être contrôlés. Les PDF sont fournis par un atelier de confiance, pas par les clients ; aucune analyse antivirus ni neutralisation générale de contenu actif. Le système est conçu pour un petit volume et une instance unique, avec suivi des 200 derniers dossiers. Pas de purge automatique des documents, ni comptes multiples ni audit externe. Définir une politique d'archivage, de conservation et de suppression des données avant les vrais clients.
+
+**Ce n'est pas une signature numérique PAdES ni une signature qualifiée/avancée certifiée eIDAS.** Un OTP vérifie la possession du canal, pas l'identité certaine du titulaire. Le HMAC est contrôlé par le serveur et l'heure est celle du serveur ; aucune autorité de confiance ni horodatage tiers. Ne pas assimiler le PDF annoté à un PDF signé cryptographiquement. Outil de validation commerciale simple ; sa fiabilité doit pouvoir être démontrée. Définir les règles de conservation, remise sur demande et protection des données applicables aux contrats Trevia Lab.

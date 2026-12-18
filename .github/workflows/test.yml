@@ -1,0 +1,47 @@
+name: Tests SignDoc
+on:
+  push:
+    branches: [master, 'feat/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install 1.100 --profile minimal
+      - run: cargo +1.100 test --locked
+      - run: node --check public/atelier.js && node --check public/client.js
+      - run: cargo +1.100 build --locked
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install httpx==0.28.1 reportlab==4.2.5 playwright==1.60.0
+      - run: python scripts/smoke-http.py
+      - run: python -m playwright install --with-deps chromium
+      - run: python scripts/smoke-browser.py
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t signdoc:test .
+      - name: Vérifier le démarrage et le stockage en simulation
+        run: |
+          set -eu
+          docker volume create signdoc-test
+          trap 'docker rm -f signdoc-test || true; docker volume rm signdoc-test' EXIT
+          docker run -d --name signdoc-test -v signdoc-test:/data \
+            -e SIGNDOC_MODE=simulation -e SIGNDOC_ORIGIN=https://sign.example.org \
+            -e SIGNDOC_ADMIN_HASH="$(openssl rand -hex 32)" \
+            -e SIGNDOC_KEY="$(openssl rand -hex 32)" signdoc:test
+          for i in {1..30}; do
+            if docker exec signdoc-test curl -fsS http://127.0.0.1:8080/healthz; then
+              docker exec signdoc-test test -s /data/signdoc.sqlite
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs signdoc-test
+          exit 1

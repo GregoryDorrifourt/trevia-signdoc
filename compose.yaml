@@ -1,0 +1,13 @@
+services:
+  signdoc:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - signdoc-data:/data
+    ports:
+      - "127.0.0.1:8080:8080"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  signdoc-data:
