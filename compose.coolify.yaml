@@ -1,0 +1,25 @@
+services:
+  signdoc:
+    build: .
+    restart: unless-stopped
+
+    environment:
+      SIGNDOC_ORIGIN: ${SIGNDOC_ORIGIN:?}
+      SIGNDOC_MODE: ${SIGNDOC_MODE:-simulation}
+      SIGNDOC_ADMIN_NAME: ${SIGNDOC_ADMIN_NAME:-Trevia Lab}
+      SIGNDOC_ADMIN_HASH: ${SIGNDOC_ADMIN_HASH:?}
+      SIGNDOC_KEY: ${SIGNDOC_KEY:?}
+      SIGNDOC_DB: /data/signdoc.sqlite
+      SIGNDOC_BIND: 0.0.0.0:8080
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      BREVO_SENDER_EMAIL: ${BREVO_SENDER_EMAIL:-}
+      BREVO_SMS_SENDER: ${BREVO_SMS_SENDER:-}
+
+    volumes:
+      - /data/trevia/signdoc:/data
+
+    expose:
+      - "8080"
+
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
