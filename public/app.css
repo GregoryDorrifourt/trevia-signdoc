@@ -118,3 +118,13 @@ body:has(.login:not([hidden])),body.index:has(#document[hidden]){
   .stats>div{padding:10px 8px}
   .stats span{overflow-wrap:anywhere}
 }
+
+#notice[data-kind="success"]{background:#ebfaf4;border-color:#96d6bd;color:#145641}
+#notice[data-kind="warning"]{background:#fff7e6;border-color:#f1d7a0;color:#7a4910}
+#notice[data-kind="error"]{background:#fff0eb;color:#972e1c;border-color:#e6c6bd}
+#notice[data-kind="info"]{background:var(--paper);color:#40349b}
+.verify #countdown{margin:10px 0 0;font:500 14px/1.5 Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;color:var(--muted)}
+#countdown:empty{display:none}
+.verify button:disabled{background:#eef0f5;color:#596174;border-color:#d9dee7;opacity:1;cursor:not-allowed}
+#code[aria-invalid="true"]{border-color:#b63423}
+.mail-preview{width:100%;height:min(75vh,740px);border:1px solid var(--line);border-radius:12px;background:white}

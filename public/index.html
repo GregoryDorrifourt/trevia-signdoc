@@ -2,6 +2,15 @@
 <body class="index"><header><div class="top"><img src="/trevia.webp" alt="Trevia Lab"><span class="brand">SignDoc</span><span class="spacer"></span><span class="pill" id="mode" hidden></span></div></header>
 <main class="wrap"><section class="intro"><span class="eyebrow">Espace signature</span><h1>Vérifiez votre document</h1><p>Un code de vérification est nécessaire avant de consulter et signer votre document.</p></section>
 <output id="notice" role="status" aria-live="polite"></output>
-<section class="panel verify" id="verify" hidden><h2>Vérification de votre identité</h2><p>Nous envoyons un code au numéro communiqué à Trevia Lab.</p><button id="send" type="button">Recevoir mon code</button><form id="otpForm"><label>Code à 6 chiffres<input id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" required></label><button>Vérifier le code</button></form></section>
+<section class="panel verify" id="verify" hidden>
+  <h2>Vérification de votre identité</h2>
+  <p>Demandez un code par SMS pour accéder à votre document.</p>
+  <button id="send" class="secondary" type="button" aria-describedby="countdown" disabled>Recevoir mon code</button>
+  <p id="countdown" role="timer" aria-live="off"></p>
+  <form id="otpForm">
+    <label>Code à 6 chiffres<input id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" aria-describedby="notice" required></label>
+    <button id="checkCode" disabled>Vérifier le code</button>
+  </form>
+</section>
 <div class="layout client" id="document" hidden><section class="panel viewer"><div class="section-head"><h2 id="docTitle">Document à signer</h2><button class="secondary" id="original">PDF original</button></div><iframe title="Document à signer" id="pdf"></iframe></section>
 <section class="panel"><form id="sign"><h2>Votre accord</h2><label>Prénom et nom<input id="fullname" autocomplete="name" minlength="3" maxlength="120" required></label><label class="check"><input type="checkbox" required id="agree"><span id="consent"></span></label><div id="termsBlock" hidden><button type="button" class="secondary" id="viewTerms">Télécharger les CGV applicables</button><label class="check"><input type="checkbox" id="acceptTerms" disabled><span>J’ai consulté et j’accepte les CGV jointes à ce devis.</span></label></div><button id="signButton">Signer le document</button><p class="muted">Votre accord sera associé à l’empreinte du document et à la vérification OTP.</p></form><section id="done" hidden><h2>Accord enregistré</h2><p>Conservez votre copie et le relevé de preuve avant de fermer cette page.</p><button id="signedPdf">Télécharger le PDF annoté</button><button class="secondary" id="getTerms" hidden>Télécharger les CGV acceptées</button><button class="secondary" id="receipt">Télécharger le relevé</button></section></section></div></main></body></html>
