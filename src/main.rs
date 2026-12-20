@@ -1035,7 +1035,7 @@ async fn client(
 async fn secure_headers(req: axum::extract::Request, next: Next) -> Response {
     let mut r = next.run(req).await;
     let h = r.headers_mut();
-    for (name,value) in [("cache-control","no-store"),("x-content-type-options","nosniff"),("x-frame-options","DENY"),("referrer-policy","no-referrer"),("x-robots-tag","noindex, nofollow"),("permissions-policy","camera=(), microphone=(), geolocation=()"),("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")]{
+    for (name,value) in [("cache-control","no-store"),("x-content-type-options","nosniff"),("x-frame-options","DENY"),("referrer-policy","no-referrer"),("x-robots-tag","noindex, nofollow"),("permissions-policy","camera=(), microphone=(), geolocation=()"),("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")]{
         h.insert(axum::http::HeaderName::from_static(name),HeaderValue::from_static(value));
     }
     r
@@ -1098,6 +1098,14 @@ fn router(a: App) -> Router {
                     "text/javascript; charset=utf-8",
                 )
             }),
+        )
+        .route(
+            "/inter.woff2",
+            get(|| async { asset(include_bytes!("../public/inter.woff2"), "font/woff2") }),
+        )
+        .route(
+            "/geist.woff2",
+            get(|| async { asset(include_bytes!("../public/geist.woff2"), "font/woff2") }),
         )
         .route(
             "/trevia.webp",
