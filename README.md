@@ -92,6 +92,12 @@ Une fois la recette effectuée, créer l'application de production avec un volum
 
 Après validation, migrer le domaine `sign.trevialab.fr` vers le service V2, configurer `SIGNDOC_ORIGIN` avec ce domaine et la branche `master`, activer Auto Deploy, faire un test complet HTTPS, puis intégrer la sauvegarde à la routine Trevia. Garder V1 et ses anciens liens/documents accessibles de manière maîtrisée jusqu'à archivage. Le ZIP ne convertit pas la base MySQL V1, ne reprend pas ses invitations, n'envoie aucun email et ne pousse aucun commit.
 
+### Copie cachée des emails transactionnels
+
+La variable facultative `SIGNDOC_BCC_EMAIL` accepte une seule adresse email sans nom d’affichage, par exemple `archive@example.org`. Une valeur absente, vide ou composée uniquement d’espaces désactive la copie. Si l’adresse est invalide, le démarrage échoue sans afficher sa valeur.
+
+En mode réel, SignDoc ajoute cette adresse au champ natif `bcc` de la requête Brevo pour chaque invitation et confirmation de devis ou de BAT. La copie inclut les mêmes liens et pièces jointes, dont le document signé et les CGV éventuelles. Utiliser une boîte à accès restreint. Si l’adresse figure déjà parmi les destinataires, SignDoc ne l’ajoute pas une seconde fois, même si la casse diffère. Aucun email ne part en simulation. Les SMS restent indépendants.
+
 ## 5. Sécurité et limites à connaître
 
 Accès atelier par secret aléatoire 256 bits (seul SHA-256 configuré), sans compte nominatif ni MFA atelier. Liens authentifiés HMAC dans le fragment URL (pas dans les chemins HTTP), sessions en mémoire du navigateur 30 min, OTP à usage unique ; délai 60 s entre demandes, 4 envois par phase, blocage après 5 erreurs et quotas journaliers globaux et par destinataire. Origine stricte pour les API, aucun CORS ouvert, en-têtes no-store/noindex/CSP. Le secret atelier doit rester privé, limiter son accès réseau si possible sans empêcher les clients d'accéder à leurs liens. Le serveur stocke les données sur disque sans chiffrement applicatif ; les accès root et aux sauvegardes doivent être contrôlés. Les PDF sont fournis par un atelier de confiance, pas par les clients ; aucune analyse antivirus ni neutralisation générale de contenu actif. Le système est conçu pour un petit volume et une instance unique, avec suivi des 200 derniers dossiers. Pas de purge automatique des documents, ni comptes multiples ni audit externe. Définir une politique d'archivage, de conservation et de suppression des données avant les vrais clients.

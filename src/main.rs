@@ -112,8 +112,26 @@ struct Config {
     live: bool,
     brevo_key: String,
     sender_email: String,
+    bcc_email: Option<String>,
     sms_sender: String,
 }
+fn parse_bcc(value: Option<&str>) -> anyhow::Result<Option<String>> {
+    let Some(email) = value.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let options = email_address::Options::default()
+        .with_required_tld()
+        .without_display_text()
+        .without_domain_literal();
+    if email.len() > 254
+        || email.chars().any(char::is_control)
+        || email_address::EmailAddress::parse_with_options(email, options).is_err()
+    {
+        return Err(anyhow!("SIGNDOC_BCC_EMAIL invalide"));
+    }
+    Ok(Some(email.to_owned()))
+}
+
 impl Config {
     fn from_env() -> anyhow::Result<Self> {
         let origin = env::var("SIGNDOC_ORIGIN").context("SIGNDOC_ORIGIN manquant")?;
@@ -163,6 +181,11 @@ impl Config {
             live,
             brevo_key,
             sender_email,
+            bcc_email: match env::var("SIGNDOC_BCC_EMAIL") {
+                Ok(value) => parse_bcc(Some(&value))?,
+                Err(env::VarError::NotPresent) => None,
+                Err(_) => return Err(anyhow!("SIGNDOC_BCC_EMAIL invalide")),
+            },
             sms_sender,
         })
     }
@@ -626,6 +649,33 @@ struct Input {
     #[serde(default)]
     terms_accepted: bool,
 }
+fn prepare_email(cfg: &Config, mut payload: Value) -> Result<Value> {
+    if !cfg.live {
+        return Err(conflict("Envoi indisponible en simulation."));
+    }
+    if let Some(bcc) = &cfg.bcc_email {
+        let duplicate = ["to", "cc", "bcc"]
+            .iter()
+            .filter_map(|field| payload.get(*field)?.as_array())
+            .flatten()
+            .filter_map(|recipient| recipient.get("email")?.as_str())
+            .any(|email| email.trim().eq_ignore_ascii_case(bcc));
+        if !duplicate {
+            let recipient = json!({"email": bcc});
+            if let Some(existing) = payload.get_mut("bcc").and_then(Value::as_array_mut) {
+                existing.push(recipient);
+            } else {
+                payload["bcc"] = Value::Array(vec![recipient]);
+            }
+        }
+    }
+    Ok(payload)
+}
+
+async fn send_email(a: &App, payload: Value) -> Result<()> {
+    brevo(a, "smtp/email", prepare_email(&a.cfg, payload)?).await
+}
+
 async fn brevo(a: &App, path: &str, payload: Value) -> Result<()> {
     let res = a
         .http
@@ -694,8 +744,8 @@ async fn admin(
                 .await?;
             event(&mut tx, &row.id, "mail_reserved", t).await?;
             tx.commit().await?;
-            let payload = json!({"sender":{"name":"Trevia Lab","email":a.cfg.sender_email},"to":[{"email":row.email}],"subject":format!("Trevia Lab · {} {} à signer",row.kind,row.r#ref),"textContent":format!("{}\n\n{}\n\nTrevia Lab\nhttps://www.trevialab.fr",row.message,a.cfg.link(&row.id))});
-            let send = brevo(&a, "smtp/email", payload).await;
+            let payload = invitation_payload(&a.cfg, &row);
+            let send = send_email(&a, payload).await;
             let mut tx = a.db.begin().await?;
             sqlx::query("UPDATE invitations SET mail_state=?,mailed=? WHERE id=?")
                 .bind(if send.is_ok() {
@@ -753,6 +803,15 @@ async fn terms_bytes(
     } else {
         Ok(None)
     }
+}
+
+fn invitation_payload(cfg: &Config, row: &Invitation) -> Value {
+    json!({
+        "sender": {"name":"Trevia Lab","email":cfg.sender_email},
+        "to": [{"email":row.email}],
+        "subject": format!("Trevia Lab · {} {} à signer",row.kind,row.r#ref),
+        "textContent": format!("{}\n\n{}\n\nTrevia Lab\nhttps://www.trevialab.fr",row.message,cfg.link(&row.id))
+    })
 }
 
 fn confirmation_payload(
@@ -1005,7 +1064,7 @@ async fn client(
                     &signed,
                     terms.as_deref(),
                 );
-                let state = if brevo(&a, "smtp/email", payload).await.is_ok() {
+                let state = if send_email(&a, payload).await.is_ok() {
                     "accepted"
                 } else {
                     "uncertain"
@@ -1284,6 +1343,7 @@ mod tests {
             live: false,
             brevo_key: "".into(),
             sender_email: "contact@example.test".into(),
+            bcc_email: Some("archive@example.test".into()),
             sms_sender: "TreviaLab".into(),
         });
         let app = router(App {
@@ -1397,6 +1457,91 @@ mod tests {
         assert_eq!(s, StatusCode::OK);
         v["session"].as_str().unwrap().into()
     }
+    #[test]
+    fn optional_bcc_validation() {
+        for value in [None, Some(""), Some("   ")] {
+            assert_eq!(parse_bcc(value).unwrap(), None);
+        }
+        assert_eq!(
+            parse_bcc(Some("  archive+docs@example.test "))
+                .unwrap()
+                .as_deref(),
+            Some("archive+docs@example.test")
+        );
+        for value in [
+            "invalid",
+            "a@localhost",
+            "a@example.test,b@example.test",
+            "Name <a@example.test>",
+            "a@example.test\r\nCc: b@example.test",
+        ] {
+            assert_eq!(
+                parse_bcc(Some(value)).unwrap_err().to_string(),
+                "SIGNDOC_BCC_EMAIL invalide"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn email_recipients_and_simulation() {
+        let f = fixture().await;
+        let payload = json!({"to":[{"email":"client@example.test"}],"subject":"Test","textContent":"Message"});
+        assert!(prepare_email(&f.cfg, payload.clone()).is_err());
+        let mut cfg = (*f.cfg).clone();
+        cfg.live = true;
+        for field in ["to", "cc", "bcc"] {
+            let mut existing = payload.clone();
+            existing[field] =
+                json!([{"email":"other@example.test"},{"email":"ARCHIVE@example.test"}]);
+            assert_eq!(prepare_email(&cfg, existing.clone()).unwrap(), existing);
+        }
+        cfg.bcc_email = None;
+        assert_eq!(prepare_email(&cfg, payload.clone()).unwrap(), payload);
+    }
+
+    #[tokio::test]
+    async fn native_bcc_preserves_invitations_and_attachments() {
+        let f = fixture().await;
+        let mut cfg = (*f.cfg).clone();
+        cfg.live = true; // Construction JSON uniquement, aucun appel réseau.
+        for kind in ["BAT", "DEVIS"] {
+            let (status, data) = create_kind(&f, kind, None, kind, kind == "DEVIS").await;
+            assert_eq!(status, StatusCode::CREATED);
+            let id = data["id"].as_str().unwrap();
+            let (_, list) = api(&f, "/api/admin/list", ADMIN, "", json!({})).await;
+            assert!(!list.to_string().contains("archive@example.test"));
+            let (status, _) = api(&f, "/api/admin/send", ADMIN, "", json!({"id":id})).await;
+            assert_eq!(status, StatusCode::CONFLICT);
+            let mut tx = f.db.begin().await.unwrap();
+            let row = load(&mut tx, id, false).await.unwrap();
+            tx.commit().await.unwrap();
+            let invitation = invitation_payload(&cfg, &row);
+            assert_eq!(
+                invitation["subject"],
+                format!("Trevia Lab · {kind} {kind} à signer")
+            );
+            assert_eq!(
+                invitation["textContent"],
+                format!(
+                    "{}\n\n{}\n\nTrevia Lab\nhttps://www.trevialab.fr",
+                    row.message,
+                    cfg.link(id)
+                )
+            );
+            let terms = (kind == "DEVIS").then_some(&b"terms"[..]);
+            let confirmation = confirmation_payload(&cfg, &row.email, kind, kind, b"signed", terms);
+            for original in [invitation, confirmation] {
+                assert_eq!(original["to"], json!([{"email":"client@example.test"}]));
+                let mut prepared = prepare_email(&cfg, original.clone()).unwrap();
+                assert_eq!(
+                    prepared.as_object_mut().unwrap().remove("bcc"),
+                    Some(json!([{"email":"archive@example.test"}]))
+                );
+                assert_eq!(prepared, original);
+            }
+        }
+    }
+
     #[tokio::test]
     async fn quote_terms_and_confirmation() {
         let f = fixture().await;
