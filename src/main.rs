@@ -8,8 +8,11 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+mod email;
+#[cfg(test)]
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::{SecondsFormat, Utc};
+use email::{confirmation_payload, invitation_payload};
 use hmac::{Hmac, Mac};
 use lopdf::{
     content::{Content, Operation},
@@ -30,6 +33,11 @@ const MAX_PDF: usize = 10 * 1024 * 1024;
 const MAX_TERMS: usize = 2 * 1024 * 1024;
 const DAY: i64 = 86_400_000;
 const MINUTE: i64 = 60_000;
+const OTP_LIFETIME: i64 = 5 * MINUTE;
+const OTP_RESEND: i64 = MINUTE;
+const OTP_MAX: i64 = 4;
+const SMS_GLOBAL: i64 = 50;
+const SMS_PHONE: i64 = 6;
 type Result<T> = std::result::Result<T, ApiError>;
 #[derive(Debug)]
 struct ApiError(StatusCode, &'static str);
@@ -283,6 +291,38 @@ impl Invitation {
             return Err(unavailable());
         }
         Ok(())
+    }
+    fn sms_scopes(&self) -> [(String, i64); 2] {
+        let mode = if self.simulation { "sim" } else { "live" };
+        [
+            (format!("{mode}:sms:global"), SMS_GLOBAL),
+            (format!("{mode}:sms:{}", sha(&self.phone)), SMS_PHONE),
+        ]
+    }
+    fn resend_at(&self) -> i64 {
+        self.requested.unwrap_or(0) + OTP_RESEND
+    }
+    async fn otp_state(&self, tx: &mut Transaction<'_, Sqlite>, t: i64) -> Result<Value> {
+        let deadline = self.signed_at.map_or(self.expires, |at| at + 7 * DAY);
+        let mut next = self.resend_at();
+        for (scope, max) in self.sms_scopes() {
+            let count: Option<i64> =
+                sqlx::query_scalar("SELECT count FROM dispatch_limits WHERE scope=? AND day=?")
+                    .bind(scope)
+                    .bind(t / DAY)
+                    .fetch_optional(&mut **tx)
+                    .await?;
+            if count.unwrap_or(0) >= max {
+                next = next.max((t / DAY + 1) * DAY);
+            }
+        }
+        let remaining = |until: i64| (until - t).max(0);
+        let retry = (self.sends < OTP_MAX && next < deadline).then(|| remaining(next));
+        Ok(
+            json!({"simulation":self.simulation,"verified":false,"retryMs":retry,
+            "validMs":self.otp_expires.map(|until|remaining(until.min(deadline))),
+            "lifetimeMs":OTP_LIFETIME}),
+        )
     }
     fn may_verify(&self, t: i64) -> Result<()> {
         if let Some(signed) = self.signed_at {
@@ -805,33 +845,32 @@ async fn terms_bytes(
     }
 }
 
-fn invitation_payload(cfg: &Config, row: &Invitation) -> Value {
-    json!({
-        "sender": {"name":"Trevia Lab","email":cfg.sender_email},
-        "to": [{"email":row.email}],
-        "subject": format!("Trevia Lab · {} {} à signer",row.kind,row.r#ref),
-        "textContent": format!("{}\n\n{}\n\nTrevia Lab\nhttps://www.trevialab.fr",row.message,cfg.link(&row.id))
-    })
+// A form POST lets the sandbox render inline email styles without changing the app CSP.
+#[derive(Deserialize)]
+struct Preview {
+    id: String,
+    token: String,
+}
+async fn preview(
+    State(a): State<App>,
+    mut headers: HeaderMap,
+    axum::Form(form): axum::Form<Preview>,
+) -> Result<Response> {
+    headers.insert(
+        "x-signdoc",
+        HeaderValue::from_str(&form.token).map_err(|_| forbidden())?,
+    );
+    a.cfg.admin(&headers)?;
+    let mut tx = a.db.begin().await?;
+    let row = load(&mut tx, &form.id, a.cfg.live).await?;
+    row.pending(now())?;
+    let mut payload = invitation_payload(&a.cfg, &row);
+    let Value::String(html) = payload["htmlContent"].take() else {
+        return Err(unavailable());
+    };
+    Ok(axum::response::Html(html).into_response())
 }
 
-fn confirmation_payload(
-    cfg: &Config,
-    email: &str,
-    kind: &str,
-    reference: &str,
-    signed: &[u8],
-    terms: Option<&[u8]>,
-) -> Value {
-    let mut attachments =
-        vec![json!({"name":"document-accord.pdf","content":STANDARD.encode(signed)})];
-    if let Some(cgv) = terms {
-        attachments.push(json!({"name":"CGV.pdf","content":STANDARD.encode(cgv)}));
-    }
-    json!({"sender":{"name":"Trevia Lab","email":cfg.sender_email},"to":[{"email":email}],
-      "subject":format!("Trevia Lab · Accord enregistré — {kind} {reference}"),
-      "textContent":"Bonjour,\n\nVotre accord a été enregistré. Vous trouverez votre document en pièce jointe, ainsi que les CGV s’il s’agit d’un devis. Conservez ces fichiers.\n\nMerci pour votre confiance,\nTrevia Lab",
-      "attachment":attachments})
-}
 async fn download(
     tx: &mut Transaction<'_, Sqlite>,
     row: &Invitation,
@@ -890,7 +929,7 @@ async fn client(
         return Ok(Json(if verified {
             row.info()
         } else {
-            json!({"simulation":row.simulation,"verified":false})
+            row.otp_state(&mut tx, t).await?
         })
         .into_response());
     }
@@ -904,17 +943,17 @@ async fn client(
         "otp" => {
             row.may_verify(t)?;
 
-            if row.sends >= 4 || t - row.requested.unwrap_or(0) < MINUTE {
+            if row.sends >= OTP_MAX || t < row.resend_at() {
                 return Err(throttled());
             }
-            let mode = if row.simulation { "sim" } else { "live" };
-            reserve(&mut tx, &format!("{mode}:sms:global"), t, 50).await?;
-            reserve(&mut tx, &format!("{mode}:sms:{}", sha(&row.phone)), t, 6).await?;
+            for (scope, max) in row.sms_scopes() {
+                reserve(&mut tx, &scope, t, max).await?;
+            }
             let code = format!("{:06}", OsRng.gen_range(0..1_000_000u32));
             let nonce = random_token();
             let hash = a.cfg.mac("otp:v2", format!("{id}:{nonce}:{code}"));
             sqlx::query("UPDATE invitations SET otp_hash=?,otp_nonce=?,test_code=?,requested=?,otp_expires=?,sends=sends+1,session_hash=NULL,session_expires=NULL,verified=NULL WHERE id=?")
-            .bind(hash).bind(nonce).bind(if row.simulation{Some(code.clone())}else{None}).bind(t).bind(t+5*MINUTE).bind(&id).execute(&mut *tx).await?;
+            .bind(hash).bind(nonce).bind(if row.simulation{Some(code.clone())}else{None}).bind(t).bind(t+OTP_LIFETIME).bind(&id).execute(&mut *tx).await?;
             event(
                 &mut tx,
                 &id,
@@ -950,7 +989,10 @@ async fn client(
         }
         "verify" => {
             row.may_verify(t)?;
-            if row.otp_expires.unwrap_or(0) <= t || row.otp_hash.is_none() {
+            if row.otp_expires.is_some_and(|until| until <= t) {
+                return Err(bad("Votre code a expiré. Demandez un nouveau code."));
+            }
+            if row.otp_hash.is_none() {
                 return Err(bad("Demandez un nouveau code."));
             }
             let code = input.code.trim();
@@ -968,7 +1010,7 @@ async fn client(
                     .await?;
                 event(&mut tx, &id, "otp_failed", t).await?;
                 tx.commit().await?;
-                return Err(bad("Code incorrect."));
+                return Err(bad("Le code saisi est incorrect."));
             }
             let session = random_token();
             sqlx::query("UPDATE invitations SET otp_hash=NULL,otp_nonce=NULL,test_code=NULL,otp_expires=NULL,session_hash=?,session_expires=?,verified=? WHERE id=?")
@@ -1092,10 +1134,32 @@ async fn client(
     }
 }
 async fn secure_headers(req: axum::extract::Request, next: Next) -> Response {
+    let preview = req.uri().path() == "/api/admin/preview";
+    let atelier = matches!(req.uri().path(), "/atelier" | "/atelier.html");
     let mut r = next.run(req).await;
     let h = r.headers_mut();
     for (name,value) in [("cache-control","no-store"),("x-content-type-options","nosniff"),("x-frame-options","DENY"),("referrer-policy","no-referrer"),("x-robots-tag","noindex, nofollow"),("permissions-policy","camera=(), microphone=(), geolocation=()"),("content-security-policy","default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; frame-src blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")]{
         h.insert(axum::http::HeaderName::from_static(name),HeaderValue::from_static(value));
+    }
+    if preview {
+        h.insert(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("SAMEORIGIN"),
+        );
+        h.insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'; sandbox"));
+    } else if atelier {
+        h.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("same-origin"),
+        );
+        let csp = h[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap()
+            .replace("frame-src blob:", "frame-src 'self'");
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_str(&csp).unwrap(),
+        );
     }
     r
 }
@@ -1179,6 +1243,14 @@ fn router(a: App) -> Router {
                     StatusCode::SERVICE_UNAVAILABLE
                 }
             }),
+        )
+        .route(
+            "/signature-logo.png",
+            get(|| async { asset(include_bytes!("email/logo.png"), "image/png") }),
+        )
+        .route(
+            "/api/admin/preview",
+            post(preview).layer(DefaultBodyLimit::max(1024)),
         )
         .route(
             "/api/admin/create",
@@ -1520,17 +1592,32 @@ mod tests {
                 invitation["subject"],
                 format!("Trevia Lab · {kind} {kind} à signer")
             );
-            assert_eq!(
-                invitation["textContent"],
-                format!(
-                    "{}\n\n{}\n\nTrevia Lab\nhttps://www.trevialab.fr",
-                    row.message,
-                    cfg.link(id)
-                )
-            );
+            let text = invitation["textContent"].as_str().unwrap();
+            assert!(text.contains(&row.message) && text.contains(&cfg.link(id)));
+            assert!(text.contains(include_str!("email/signature.txt").trim()));
+            assert!(invitation["htmlContent"]
+                .as_str()
+                .unwrap()
+                .contains(&cfg.link(id)));
             let terms = (kind == "DEVIS").then_some(&b"terms"[..]);
             let confirmation = confirmation_payload(&cfg, &row.email, kind, kind, b"signed", terms);
+            assert!(!confirmation["htmlContent"]
+                .as_str()
+                .unwrap()
+                .contains("Accéder au document"));
             for original in [invitation, confirmation] {
+                let html = original["htmlContent"].as_str().unwrap();
+                assert!(html.contains("https://test.example/signature-logo.png"));
+                assert_eq!(html.matches("Objets personnalisés").count(), 1);
+                assert!(original["textContent"]
+                    .as_str()
+                    .unwrap()
+                    .contains(include_str!("email/signature.txt").trim()));
+                assert!(html.contains(if kind == "DEVIS" {
+                    "devis"
+                } else {
+                    "bon à tirer"
+                }));
                 assert_eq!(original["to"], json!([{"email":"client@example.test"}]));
                 let mut prepared = prepare_email(&cfg, original.clone()).unwrap();
                 assert_eq!(
@@ -1811,6 +1898,86 @@ mod tests {
             StatusCode::GONE
         );
     }
+    #[tokio::test]
+    async fn otp_deadlines_survive_reload_and_respect_quotas() {
+        let f = fixture().await;
+        let (_, j) = create_test(&f, "BAT-OTP", None).await;
+        let id = j["id"].as_str().unwrap();
+        let token = invite(&f, id);
+        let info = || api(&f, "/api/client/info", &token, "", json!({}));
+        let (_, initial) = info().await;
+        assert_eq!(initial["retryMs"], 0);
+        assert!(initial["validMs"].is_null());
+        assert_eq!(
+            api(&f, "/api/client/otp", &token, "", json!({})).await.0,
+            StatusCode::OK
+        );
+        let (_, after) = info().await;
+        assert!((1..=MINUTE).contains(&after["retryMs"].as_i64().unwrap()));
+        assert_eq!(
+            after["validMs"].as_i64().unwrap() - after["retryMs"].as_i64().unwrap(),
+            4 * MINUTE
+        );
+        for private in [
+            "phone", "email", "id", "ref", "testCode", "otp_hash", "message",
+        ] {
+            assert!(after.get(private).is_none());
+        }
+        sqlx::query("UPDATE invitations SET requested=requested-60001 WHERE id=?")
+            .bind(id)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        assert_eq!(info().await.1["retryMs"], 0);
+        sqlx::query("UPDATE dispatch_limits SET count=50")
+            .execute(&f.db)
+            .await
+            .unwrap();
+        assert_ne!(info().await.1["retryMs"], 0);
+        assert_eq!(
+            api(&f, "/api/client/otp", &token, "", json!({})).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        sqlx::query("UPDATE invitations SET sends=4,otp_expires=1 WHERE id=?")
+            .bind(id)
+            .execute(&f.db)
+            .await
+            .unwrap();
+        let (_, end) = info().await;
+        assert!(end["retryMs"].is_null());
+        assert_eq!(end["validMs"], 0);
+        let (status, result) = api(
+            &f,
+            "/api/client/verify",
+            &token,
+            "",
+            json!({"code":"123456"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(result["error"].as_str().unwrap().contains("expiré"));
+    }
+
+    #[tokio::test]
+    async fn email_template_escapes_customer_content() {
+        let f = fixture().await;
+        let (_, j) = create_test(&f, "BAT-HTML", None).await;
+        let mut tx = f.db.begin().await.unwrap();
+        let mut row = load(&mut tx, j["id"].as_str().unwrap(), false)
+            .await
+            .unwrap();
+        row.message = "Bonjour A & B\r\n<script>alert(1)</script> \"merci\"".into();
+        row.r#ref = "<img onerror=alert(1)>".into();
+        let mail = invitation_payload(&f.cfg, &row);
+        let html = mail["htmlContent"].as_str().unwrap();
+        assert!(html.contains("A &amp; B<br>&lt;script&gt;"));
+        assert!(html.contains("&quot;merci&quot;"));
+        assert!(html.contains("&lt;img onerror="));
+        assert!(!html.contains("<script>") && !html.contains("<img onerror"));
+        assert!(mail["textContent"].as_str().unwrap().contains(&row.message));
+        assert!(!html.contains("archive@example.test"));
+    }
+
     #[tokio::test]
     async fn rate_limits_and_attempts() {
         let f = fixture().await;
