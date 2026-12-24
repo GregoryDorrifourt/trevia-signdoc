@@ -4,11 +4,14 @@
 <output id="notice" role="status" aria-live="polite"></output>
 <section class="panel verify" id="verify" hidden>
   <h2>Vérification de votre identité</h2>
-  <p>Demandez un code par SMS pour accéder à votre document.</p>
+  <p id="destination"></p>
+  <label id="mobileField" hidden>Votre mobile pour le SMS
+    <input id="mobile" type="tel" autocomplete="tel" maxlength="32" placeholder="+33 6…">
+  </label>
   <button id="send" class="secondary" type="button" aria-describedby="countdown" disabled>Recevoir mon code</button>
   <p id="countdown" role="timer" aria-live="off"></p>
   <form id="otpForm">
-    <label>Code à 6 chiffres<input id="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" aria-describedby="notice" required></label>
+    <label>Code à 6 chiffres<input id="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" aria-describedby="notice" required></label>
     <button id="checkCode" disabled>Vérifier le code</button>
   </form>
 </section>

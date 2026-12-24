@@ -28,3 +28,7 @@ CREATE TABLE IF NOT EXISTS confirmations (
  invitation_id TEXT PRIMARY KEY REFERENCES invitations(id),
  state TEXT NOT NULL, updated INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS pending_phones (
+ invitation_id TEXT PRIMARY KEY REFERENCES invitations(id) ON DELETE CASCADE,
+ phone TEXT NOT NULL
+);

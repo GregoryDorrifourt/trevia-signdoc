@@ -292,11 +292,11 @@ impl Invitation {
         }
         Ok(())
     }
-    fn sms_scopes(&self) -> [(String, i64); 2] {
+    fn sms_scopes(&self, phone: &str) -> [(String, i64); 2] {
         let mode = if self.simulation { "sim" } else { "live" };
         [
             (format!("{mode}:sms:global"), SMS_GLOBAL),
-            (format!("{mode}:sms:{}", sha(&self.phone)), SMS_PHONE),
+            (format!("{mode}:sms:{}", sha(phone)), SMS_PHONE),
         ]
     }
     fn resend_at(&self) -> i64 {
@@ -305,7 +305,7 @@ impl Invitation {
     async fn otp_state(&self, tx: &mut Transaction<'_, Sqlite>, t: i64) -> Result<Value> {
         let deadline = self.signed_at.map_or(self.expires, |at| at + 7 * DAY);
         let mut next = self.resend_at();
-        for (scope, max) in self.sms_scopes() {
+        for (scope, max) in self.sms_scopes(&self.phone) {
             let count: Option<i64> =
                 sqlx::query_scalar("SELECT count FROM dispatch_limits WHERE scope=? AND day=?")
                     .bind(scope)
@@ -319,7 +319,7 @@ impl Invitation {
         let remaining = |until: i64| (until - t).max(0);
         let retry = (self.sends < OTP_MAX && next < deadline).then(|| remaining(next));
         Ok(
-            json!({"simulation":self.simulation,"verified":false,"retryMs":retry,
+            json!({"phoneMask":mask_phone(&self.phone),"simulation":self.simulation,"verified":false,"retryMs":retry,
             "validMs":self.otp_expires.map(|until|remaining(until.min(deadline))),
             "lifetimeMs":OTP_LIFETIME}),
         )
@@ -407,6 +407,22 @@ async fn open_db(file: &str) -> anyhow::Result<SqlitePool> {
         .execute(&db)
         .await?;
     Ok(db)
+}
+fn mask_phone(phone: &str) -> Option<String> {
+    phone
+        .get(phone.len().checked_sub(4)?..)
+        .map(|last| format!("****{last}"))
+}
+fn sms_content(origin: &str, code: &str) -> Result<String> {
+    let url = url::Url::parse(origin).map_err(|_| unavailable())?;
+    let domain = url.host_str().ok_or_else(unavailable)?;
+    let suffix = format!("@{domain} #{code}");
+    let message=format!("Trevia Lab : votre code SignDoc est {code}. Valable 5 minutes. Ne le partagez pas.\n\n{suffix}");
+    Ok(if message.len() > 160 {
+        format!("Trevia Lab : code valable 5 min.\n\n{suffix}")
+    } else {
+        message
+    })
 }
 fn normalize_phone(raw: &str) -> Option<String> {
     let mut s: String = raw
@@ -594,7 +610,10 @@ async fn create(State(a): State<App>, h: HeaderMap, mut multipart: Multipart) ->
     .await
     .map_err(|_| bad("PDF invalide."))??;
     let (kind, reference, email, message) = (get("type"), get("ref"), get("email"), get("message"));
-    let phone = normalize_phone(get("phone")).ok_or_else(|| bad("Mobile invalide."))?;
+    let phone = match get("phone") {
+        "" => String::new(),
+        value => normalize_phone(value).ok_or_else(|| bad("Mobile invalide."))?,
+    };
     if !matches!(kind, "DEVIS" | "BAT")
         || !clean(reference, 80)
         || reference.chars().any(char::is_control)
@@ -674,6 +693,7 @@ async fn create(State(a): State<App>, h: HeaderMap, mut multipart: Multipart) ->
 }
 #[derive(Deserialize, Default)]
 struct Input {
+    phone: Option<String>,
     #[serde(default)]
     id: String,
     #[serde(default)]
@@ -755,7 +775,7 @@ async fn admin(
     let row = load(&mut tx, &input.id, a.cfg.live).await?;
     let t = now();
     if matches!(action.as_str(), "original" | "signed" | "receipt" | "terms") {
-        let res = download(&mut tx, &row, &action).await?;
+        let res = download(None, &mut tx, &row, &action).await?;
         tx.commit().await?;
         return Ok(res);
     }
@@ -871,7 +891,34 @@ async fn preview(
     Ok(axum::response::Html(html).into_response())
 }
 
+fn signer_receipt(cfg: &Config, raw: &str) -> Result<String> {
+    let receipt: Value = serde_json::from_str(raw).map_err(|_| unavailable())?;
+    let canonical = receipt["seal"]["canonicalJson"]
+        .as_str()
+        .ok_or_else(unavailable)?;
+    if !secure_eq(
+        &cfg.mac("receipt:v2", canonical),
+        receipt["seal"]["value"].as_str().unwrap_or(""),
+    ) {
+        return Err(unavailable());
+    }
+    let mut evidence: Value = serde_json::from_str(canonical).map_err(|_| unavailable())?;
+    if evidence != receipt["evidence"] {
+        return Err(unavailable());
+    }
+    evidence["phone"] = json!(mask_phone(
+        evidence["phone"].as_str().ok_or_else(unavailable)?
+    ));
+    Ok(seal_receipt(cfg, evidence)?.to_string())
+}
+fn seal_receipt(cfg: &Config, evidence: Value) -> Result<Value> {
+    let canonical = serde_json::to_string(&evidence).map_err(|_| bad("Preuve invalide."))?;
+    Ok(
+        json!({"evidence":evidence,"seal":{"algorithm":"HMAC-SHA256","value":cfg.mac("receipt:v2",&canonical),"canonicalJson":canonical}}),
+    )
+}
 async fn download(
+    signer: Option<&Config>,
     tx: &mut Transaction<'_, Sqlite>,
     row: &Invitation,
     kind: &str,
@@ -882,7 +929,13 @@ async fn download(
     }
     if kind == "receipt" {
         return Ok(attachment(
-            row.receipt.clone().ok_or_else(unavailable)?.into_bytes(),
+            {
+                let raw = row.receipt.as_deref().ok_or_else(unavailable)?;
+                match signer {
+                    Some(cfg) => signer_receipt(cfg, raw)?.into_bytes(),
+                    None => raw.as_bytes().to_vec(),
+                }
+            },
             "application/json",
             "preuve-signdoc.json",
         ));
@@ -935,7 +988,7 @@ async fn client(
     }
     if matches!(action.as_str(), "original" | "signed" | "receipt" | "terms") {
         row.session(&h, t)?;
-        let res = download(&mut tx, &row, &action).await?;
+        let res = download(Some(&a.cfg), &mut tx, &row, &action).await?;
         tx.commit().await?;
         return Ok(res);
     }
@@ -946,7 +999,21 @@ async fn client(
             if row.sends >= OTP_MAX || t < row.resend_at() {
                 return Err(throttled());
             }
-            for (scope, max) in row.sms_scopes() {
+            let recipient = if row.phone.is_empty() {
+                let phone = input
+                    .phone
+                    .as_deref()
+                    .and_then(normalize_phone)
+                    .ok_or_else(|| bad("Mobile invalide. Utilisez le format +33… ou 06 / 07."))?;
+                sqlx::query("INSERT INTO pending_phones(invitation_id,phone) VALUES(?,?) ON CONFLICT(invitation_id) DO UPDATE SET phone=excluded.phone").bind(&id).bind(&phone).execute(&mut *tx).await?;
+                phone
+            } else {
+                if input.phone.is_some() {
+                    return Err(bad("Numéro déjà enregistré. Contactez Trevia Lab."));
+                }
+                row.phone.clone()
+            };
+            for (scope, max) in row.sms_scopes(&recipient) {
                 reserve(&mut tx, &scope, t, max).await?;
             }
             let code = format!("{:06}", OsRng.gen_range(0..1_000_000u32));
@@ -967,7 +1034,7 @@ async fn client(
             .await?;
             tx.commit().await?;
             let sent = if a.cfg.live {
-                brevo(&a,"transactionalSMS/send",json!({"sender":a.cfg.sms_sender,"recipient":row.phone.trim_start_matches('+'),"content":format!("Trevia Lab : votre code SignDoc est {code}. Valable 5 minutes. Ne le partagez pas."),"type":"transactional"})).await
+                brevo(&a,"transactionalSMS/send",json!({"sender":a.cfg.sms_sender,"recipient":recipient.trim_start_matches('+'),"content":sms_content(&a.cfg.origin,&code)?,"type":"transactional"})).await
             } else {
                 Ok(())
             };
@@ -1013,6 +1080,20 @@ async fn client(
                 return Err(bad("Le code saisi est incorrect."));
             }
             let session = random_token();
+            if row.phone.is_empty() {
+                let phone: String = sqlx::query_scalar(
+                    "DELETE FROM pending_phones WHERE invitation_id=? RETURNING phone",
+                )
+                .bind(&id)
+                .fetch_one(&mut *tx)
+                .await?;
+                sqlx::query("UPDATE invitations SET phone=? WHERE id=? AND phone=''")
+                    .bind(phone)
+                    .bind(&id)
+                    .execute(&mut *tx)
+                    .await?;
+                event(&mut tx, &id, "signer_phone_verified", t).await?;
+            }
             sqlx::query("UPDATE invitations SET otp_hash=NULL,otp_nonce=NULL,test_code=NULL,otp_expires=NULL,session_hash=?,session_expires=?,verified=? WHERE id=?")
                 .bind(sha(&session)).bind(t+30*MINUTE).bind(t).bind(&id).execute(&mut *tx).await?;
             event(
@@ -1080,10 +1161,8 @@ async fn client(
             .bind(&id)
             .fetch_all(&mut *tx)
             .await?;
-            let evidence = json!({"version":2,"termsSha256":terms_hash,"termsAccepted":kind=="DEVIS","id":id,"type":kind,"ref":reference,"name":name,"email":email,"phone":phone,"consent":consent,"originalSha256":digest,"annotatedSha256":sha(&signed),"createdAt":timestamp(created),"verifiedAt":timestamp(otp_verified),"signedAt":timestamp(t),"channel":if simulation{"simulation"}else{"SMS"},"simulation":simulation,"atelierConfigured":a.cfg.admin_name,"events":events.iter().map(|(at,action)|json!({"at":timestamp(*at),"action":action})).collect::<Vec<_>>()});
-            let canonical =
-                serde_json::to_string(&evidence).map_err(|_| bad("Preuve invalide."))?;
-            let receipt = json!({"evidence":evidence,"seal":{"algorithm":"HMAC-SHA256","value":a.cfg.mac("receipt:v2",&canonical),"canonicalJson":canonical}});
+            let evidence = json!({"version":2,"termsSha256":terms_hash,"termsAccepted":kind=="DEVIS","id":id,"type":kind,"ref":reference,"name":name,"email":email,"phone":phone,"phoneSource":if events.iter().any(|(_,action)|action=="signer_phone_verified"){"signataire"}else{"atelier"},"phoneVerified":true,"consent":consent,"originalSha256":digest,"annotatedSha256":sha(&signed),"createdAt":timestamp(created),"verifiedAt":timestamp(otp_verified),"signedAt":timestamp(t),"channel":if simulation{"simulation"}else{"SMS"},"simulation":simulation,"atelierConfigured":a.cfg.admin_name,"events":events.iter().map(|(at,action)|json!({"at":timestamp(*at),"action":action})).collect::<Vec<_>>()});
+            let receipt = seal_receipt(&a.cfg, evidence)?;
             sqlx::query("UPDATE invitations SET signed_at=?,receipt=?,signed_pdf=?,active_key=NULL,otp_hash=NULL,test_code=NULL,session_expires=?,attempts=0,sends=0,requested=NULL WHERE id=?")
                .bind(t).bind(receipt.to_string()).bind(&signed).bind(t+30*MINUTE).bind(&id).execute(&mut *tx).await?;
             // Signature is durable even if the notification fails.
@@ -2036,6 +2115,8 @@ mod tests {
             Some("+33612345678")
         );
         assert!(normalize_phone("+0000000000").is_none());
+        let sms = sms_content("https://sign.trevialab.fr", "012345").unwrap();
+        assert!(sms.ends_with("\n@sign.trevialab.fr #012345") && sms.len() <= 160);
         assert!(validate_pdf(b"%PDF- fake").is_err());
         assert!(validate_pdf(&sample_pdf()).is_ok());
     }
