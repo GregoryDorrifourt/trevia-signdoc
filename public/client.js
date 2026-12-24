@@ -15,6 +15,12 @@ async function api(action,data={},binary=false){
 function dl(blob,name){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),1000)}
 async function busy(button,fn){button.disabled=true;try{await fn()}catch(e){notify(e.message,'error')}finally{button.disabled=false}}
 const send = $('#send'), verify = $('#checkCode'), code = $('#code'), countdown = $('#countdown');
+const mobile = $('#mobile'), mobileField = $('#mobileField');
+let edited = false;
+mobile.oninput = () => {
+  edited = true;
+  updateButtons();
+};
 let retryAt = null, expiresAt = null, timer, sending = false, checking = false, locked = false;
 function displayTime(seconds) {
   const pad = n => String(n).padStart(2, '0');
@@ -24,8 +30,9 @@ function displayTime(seconds) {
 function updateButtons() {
   const now = performance.now();
   const wait = retryAt === null ? null : Math.max(0, Math.ceil((retryAt - now) / 1000));
-  send.disabled = locked || sending || checking || wait !== 0;
-  verify.disabled = locked || sending || checking || !/^\d{6}$/.test(code.value) || !(expiresAt > now);
+  mobile.disabled = sending || checking;
+  send.disabled = (!mobileField.hidden && !mobile.value.trim()) || locked || sending || checking || wait !== 0;
+  verify.disabled = edited || locked || sending || checking || !/^\d{6}$/.test(code.value) || !(expiresAt > now);
   send.textContent = sending ? 'Envoi en cours…' : expiresAt === null ? 'Recevoir mon code' : 'Renvoyer le code';
   const text = locked || sending ? '' : wait === null ? 'Aucun autre envoi possible pour cette demande.'
     : wait ? 'Vous pourrez demander un nouveau code dans ' + displayTime(wait) + '.' : '';
@@ -36,6 +43,16 @@ function updateButtons() {
   }
 }
 function applyState(state) {
+  mobileField.hidden = Boolean(state.phoneMask);
+  if (state.phoneMask) {
+    mobile.value = '';
+    edited = false;
+  }
+  $('#destination').textContent = state.phoneMask
+    ? 'SMS au ' + state.phoneMask + '. Si ce numéro est incorrect, contactez Trevia Lab.'
+    : state.validMs > 0
+      ? 'Saisissez le code reçu. Pour corriger votre mobile, indiquez le bon numéro et demandez un nouveau code.'
+      : 'Indiquez votre numéro pour recevoir le code par SMS.';
   const now = performance.now();
   retryAt = state.retryMs === null ? null : now + state.retryMs;
   expiresAt = state.validMs === null ? null : now + state.validMs;
@@ -82,7 +99,8 @@ send.onclick = async () => {
   updateButtons();
   notify('Demande de code en cours…');
   try {
-    await api('otp');
+    await api('otp', mobileField.hidden ? {} : {phone: mobile.value});
+    edited = false;
     code.value = '';
     code.removeAttribute('aria-invalid');
     const state = await resync();
@@ -94,7 +112,8 @@ send.onclick = async () => {
   } catch (error) {
     const state = await resync();
     if (state) {
-      if (error.status === 429) notify(state.validMs > 0 ? 'Utilisez le dernier code reçu.' : 'Limite d’envoi atteinte.', state.validMs > 0 ? 'info' : 'warning');
+      if (error.status === 400) notify(error.message, 'error');
+      else if (error.status === 429) notify(state.validMs > 0 ? 'Utilisez le dernier code reçu.' : 'Limite d’envoi atteinte.', state.validMs > 0 ? 'info' : 'warning');
       else notify('Envoi non confirmé. Si vous recevez un code, saisissez-le ici.', 'warning');
     }
   } finally {

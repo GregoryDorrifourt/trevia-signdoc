@@ -44,7 +44,7 @@ function render(){
  if(!visible.length){el('p',q?'Aucun résultat.':'Aucune invitation créée.',list,'muted');return}
  for(const i of visible){
    const box=el('article',null,list,'card'),head=el('div',null,box,'card-head');el('h3',i.type+' · '+i.ref,head);const badge=el('span',i.status,head,'status');badge.dataset.state=i.status;
-   el('p',i.email+' · '+i.phone,box);el('p','Créée le '+new Date(i.created).toLocaleString('fr-FR'),box);
+   el('p',i.email+' · '+(i.phone || 'Mobile à vérifier'),box);el('p','Créée le '+new Date(i.created).toLocaleString('fr-FR'),box);
    const actions=el('div',null,box,'actions');btn(actions,'Original PDF',async()=>dl(await api('original',{id:i.id},true),'original.pdf'));
    if(i.termsSha256)btn(actions,'CGV',async()=>dl(await api('terms',{id:i.id},true),'CGV.pdf'));
    if(i.status==='Signée'){el('p','Accord enregistré le '+new Date(i.signedAt).toLocaleString('fr-FR'),box);el('p',({'accepted':'Confirmation acceptée par Brevo','simulation':'Confirmation simulée — aucun envoi','reserved':'Confirmation réservée, état à vérifier','uncertain':'Confirmation non confirmée — vérifier Brevo'})[i.confirmationState]||'Aucune confirmation enregistrée (ancienne version)',box);btn(actions,'PDF annoté',async()=>dl(await api('signed',{id:i.id},true),'accord.pdf'));btn(actions,'Preuve JSON',async()=>dl(await api('receipt',{id:i.id},true),'preuve.json'))}
